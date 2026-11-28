@@ -8,6 +8,11 @@
 #
 # Aufruf:  macos/signieren.sh            nur, wenn die Release-Fassung noch nicht beglaubigt ist
 #          macos/signieren.sh --immer    auch eine schon beglaubigte neu machen
+#          macos/signieren.sh --pruefen  nur, wenn GitHub die Mac-Datei neu hochgeladen hat (LaunchAgent)
+#
+# Eingerichtet als LaunchAgent de.hartkaemper.tracker-signieren (stündlich). Der Dienst startet eine KOPIE
+# unter ~/.local/share/tracker-signieren/ (der Schreibtisch ist für Hintergrunddienste gesperrt) – nach
+# Änderungen hier: cp macos/signieren.sh macos/entitlements.plist ~/.local/share/tracker-signieren/
 #
 # Zugang zur Beglaubigung wie beim ETM-Mac-Programm: App-Store-Connect-Schlüssel aus dem Tresor
 # (landkarte tresor holen apple-notarisierung-p8-DWL37J9N5Z), nur für diesen Lauf in eine 600-Datei.
@@ -20,6 +25,22 @@ KEY_ID="DWL37J9N5Z"
 ISSUER="2c6e8db4-06e2-4047-b0c2-17ed0b3d9631"
 HIER="$(cd "$(dirname "$0")" && pwd)"
 IMMER=0; [[ "${1:-}" == "--immer" ]] && IMMER=1
+PRUEFEN=0; [[ "${1:-}" == "--pruefen" ]] && PRUEFEN=1
+# 28.11.2026 (Jans Freigabe): stündlich per LaunchAgent de.hartkaemper.tracker-signieren mit --pruefen.
+# Dann wird nur geladen, wenn GitHub die Mac-Datei seit dem letzten Lauf ersetzt hat (Asset-ID ändert sich
+# bei jedem Hochladen) – sonst 38 MB je Stunde umsonst.
+STAND="$HOME/.local/share/tracker-signieren.stand"
+asset_id() {
+  gh api "repos/$REPO/releases/tags/latest" --jq ".assets[] | select(.name==\"$DATEI\") | .id"
+}
+if (( PRUEFEN )); then
+  AKTUELL="$(asset_id)"
+  if [[ -n "$AKTUELL" && -f "$STAND" && "$(cat "$STAND")" == "$AKTUELL" ]]; then
+    exit 0
+  fi
+fi
+fehler() { melden "Tracker-Signatur fehlgeschlagen" "macos/signieren.sh brach ab (Zeile $1) – Protokoll ~/.local/share/tracker-signieren.log" >/dev/null 2>&1 || true; }
+trap 'fehler $LINENO' ERR
 
 ARBEIT="$(mktemp -d -t tracker-signieren)"
 NOTAR="$ARBEIT/notar.p8"
@@ -37,6 +58,7 @@ APP="$ARBEIT/app/$APPNAME"
 
 if (( ! IMMER )) && spctl --assess --type execute "$APP" 2>/dev/null; then
   echo "Schon signiert und beglaubigt – nichts zu tun."
+  mkdir -p "$(dirname "$STAND")"; asset_id > "$STAND"
   exit 0
 fi
 
@@ -67,4 +89,6 @@ echo "▸ Ins Release legen"
 rm -f "$ARBEIT/$DATEI"
 ditto -c -k --keepParent "$APP" "$ARBEIT/$DATEI"
 gh release upload latest "$ARBEIT/$DATEI" --repo "$REPO" --clobber
-echo "Fertig: $DATEI im Release „latest“ ist signiert und beglaubigt."
+mkdir -p "$(dirname "$STAND")"; asset_id > "$STAND"
+echo "Fertig: $DATEI im Release „latest“ ist signiert und beglaubigt ($(date '+%d.%m.%Y %H:%M'))."
+melden "Tracker signiert" "Neue Mac-Fassung des Produktiv-Trackers ist signiert und beglaubigt." >/dev/null 2>&1 || true
